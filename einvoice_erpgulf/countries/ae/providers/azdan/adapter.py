@@ -459,7 +459,12 @@ class AzdanAdapter(BaseAdapter):
 			unit = qty_node.get("unitCode") if qty_node is not None else None
 			name = text(line, "cac:Item/cbc:Name")
 			vat = text(line, "cac:Item/cac:ClassifiedTaxCategory/cbc:Percent")
+			category = text(line, "cac:Item/cac:ClassifiedTaxCategory/cbc:ID")
+			if not vat and category in ("Z", "E", "O"):  # zero-rated, exempt, out of scope
+				vat = "0"
 			lines.append({
+				"item_code": text(line, "cac:Item/cac:SellersItemIdentification/cbc:ID"),
+				"tax_category": category,
 				"name": name,
 				"description": text(line, "cac:Item/cbc:Description") or name,
 				"qty": float(qty_node.text) if qty_node is not None and qty_node.text else 1.0,
@@ -476,6 +481,11 @@ class AzdanAdapter(BaseAdapter):
 			"due_date": text(root, "cbc:DueDate") or text(root, "cac:PaymentMeans/cbc:PaymentDueDate"),
 			"currency": text(root, "cbc:DocumentCurrencyCode") or "AED",
 			"document_id": invoice_json.get("azdan_transaction_id") or text(root, "cbc:ID"),
+			"invoice_number": text(root, "cbc:ID"),
+			"grand_total": float(
+				text(root, "cac:LegalMonetaryTotal/cbc:TaxInclusiveAmount")
+				or text(root, "cac:LegalMonetaryTotal/cbc:PayableAmount") or 0
+			) or None,
 			"conversion_rate": None,
 			"payment_means_code": text(root, "cac:PaymentMeans/cbc:PaymentMeansCode"),
 			"lines": lines,
@@ -762,6 +772,16 @@ def _import_incoming_document(settings_name, transaction_id, data):
 		is_private=1,
 	)
 	incoming.db_set("incoming_invoice_file", file_doc.file_url)
+
+	# Supplier, invoice number, date and total from the XML (the webhook has
+	# none of them), then link a Purchase Invoice already entered for it.
+	try:
+		from einvoice_erpgulf.core.incoming import match_purchase_invoice, set_incoming_summary
+
+		set_incoming_summary(incoming.name, adapter.parse_incoming_invoice(payload))
+		match_purchase_invoice(incoming.name)
+	except Exception:
+		frappe.log_error(frappe.get_traceback(), f"AZDAN Incoming Summary Error - {transaction_id}")
 
 	# The document itself, for people: the XML as received and AZDAN's PDF.
 	# The import above reads the JSON file; these two are a convenience only.

@@ -3,8 +3,10 @@ frappe.ui.form.on("Purchase Invoice", {
 
         frm.clear_custom_buttons();
 
+        // Only a self-billing purchase invoice is ever sent; the server checks again.
         if (
             frm.doc.docstatus === 1 &&
+            frm.doc.custom_submit_to_authority &&
             (
                 frm.doc.custom_einvoice_status === "Not Submitted" ||
                 ["failed", "rejected"].includes((frm.doc.custom_reporting_status || "").toLowerCase())

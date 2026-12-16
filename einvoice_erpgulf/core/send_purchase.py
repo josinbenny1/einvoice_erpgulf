@@ -10,6 +10,25 @@ from einvoice_erpgulf.core.attach import attach_document_pdf as get_document_pdf
 from einvoice_erpgulf.core.validation import success_log
 from einvoice_erpgulf.core.permissions import load_invoice
 
+def not_sendable_reason(doc):
+    """Why this Purchase Invoice must not be sent, or None when it may be.
+    A purchase invoice is only ever sent as self-billing (we issue it for the
+    supplier). One received from the supplier as an e-invoice is never sent."""
+    incoming = frappe.db.get_value("E-Invoice Incoming Invoice", {"purchase_invoice": doc.name}, "name")
+    if not incoming and doc.get("custom_document_id"):
+        incoming = frappe.db.get_value("E-Invoice Incoming Invoice", {"document_id": doc.custom_document_id}, "name")
+    if incoming:
+        return _(
+            "This purchase invoice was received from the supplier as e-invoice {0}. It doesn't need to be sent."
+        ).format(incoming)
+    if not doc.get("custom_submit_to_authority"):
+        return _(
+            "This purchase invoice is not self-billing, so it is not sent. Only a self-billing purchase "
+            "invoice (Self-Billing: Submit to Tax Authority ticked) is sent to the e-invoicing provider."
+        )
+    return None
+
+
 def send_invoice_to_provider(doc, method=None):
     """On Purchase Invoice Submit and after JSON generation, send it"""
 
@@ -55,6 +74,8 @@ def generate_and_send_einvoice(doc, method=None):
         return
     if not frappe.db.get_value("Company", doc.company, "custom_einvoice_enabled"):
         return  # e-invoicing is switched off for this company
+    if not_sendable_reason(doc):
+        return  # an ordinary or a received purchase invoice: nothing to send
 
     try:
         settings = get_active_provider_settings(doc.company)
@@ -138,6 +159,9 @@ def send_einvoice(invoice_name: str):
     doc = load_invoice("Purchase Invoice", invoice_name, "submit")
     if doc.docstatus != 1:
         frappe.throw(_("Submit the invoice first."))
+    reason = not_sendable_reason(doc)
+    if reason:
+        frappe.throw(reason, title=_("Not sent"))
     generate_and_send_einvoice(doc)
 
 @frappe.whitelist()
@@ -159,7 +183,7 @@ def bulk_send_invoices(invoices: list | str):
             status = doc.custom_einvoice_status
 
             # Skip already submitted invoices
-            if status == "Success":
+            if status == "Success" or not_sendable_reason(doc):
                 skipped.append(invoice)
                 continue
 
