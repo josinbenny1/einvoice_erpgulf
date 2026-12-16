@@ -327,6 +327,31 @@ class ACubeAdapter(BaseAdapter):
 				break
 		_insert_after(root, anchor, delivery)
 
+	def _apply_credit_note_reason(self, root, doc):
+		"""cac:DiscrepancyResponse (BTAE-03) on a credit note, from the invoice's
+		Credit Note Reason Code ("DL8.61.1.A-Cancellation" -> DL8.61.1.A). With
+		"VD" (void) the preceding invoice reference must not be there."""
+		if not doc.get("is_return") or root.find("cac:DiscrepancyResponse", NS) is not None:
+			return
+		code = (doc.get("custom_credit_note_reason_code") or "").split("-")[0].strip()
+		if code not in (getattr(self.profile, "discrepancy_codes", None) or ()):
+			frappe.throw(_("Credit note {0}: choose a Credit Note Reason Code (PINT-AE ibr-158-ae).").format(doc.name))
+		reference = root.find("cac:BillingReference", NS)
+		if code == "VD" and reference is not None:
+			root.remove(reference)
+			reference = None
+		reason = _el("cac", "DiscrepancyResponse")
+		reason.append(_el("cbc", "ResponseCode", code))
+		# UBL order: after the header fields and InvoicePeriod, before BillingReference
+		if reference is not None:
+			root.insert(root.index(reference), reason)
+			return
+		anchor = root.find("cac:InvoicePeriod", NS)
+		if anchor is not None:
+			_insert_after(root, anchor, reason)
+		else:
+			root.insert(root.index(next(c for c in root if c.tag.startswith("{%s}" % NS["cac"]))), reason)
+
 	def build_pint_ae(self, doc):
 		"""The shared UBL builder's document plus the PINT-AE pieces it doesn't
 		add yet: BTAE-02 transaction type, BTAE-07 UUID, seller/buyer legal
@@ -373,6 +398,7 @@ class ACubeAdapter(BaseAdapter):
 				# payment means from the invoice's Mode of Payment, as the other UAE adapters do
 		self._apply_payment_means(root, doc)
 		self._apply_delivery(root, doc)  # exports: deliver-to address (ibr-152-ae)
+		self._apply_credit_note_reason(root, doc)  # BTAE-03 (ibr-055-ae / ibr-158-ae)
 		# lines
 		for ln in root.findall("cac:InvoiceLine", NS) + root.findall("cac:CreditNoteLine", NS):
 			qty_el = ln.find("cbc:InvoicedQuantity", NS)

@@ -33,6 +33,43 @@ frappe.ui.form.on("Sales Invoice", {
                 __("E-Invoice")
             );
         }
+
+        // Validate only: the provider checks the document, nothing is sent.
+        if (!frm.doc.__islocal && frm.doc.docstatus < 2 && frm.doc.custom_einvoice_status !== "Success") {
+            frm.add_custom_button(
+                __("Validate E-Invoice"),
+                () => {
+                    if (frm.is_dirty()) {
+                        frappe.msgprint(__("Save the invoice first."));
+                        return;
+                    }
+                    frappe.call({
+                        method: "einvoice_erpgulf.core.submit_sales.validate_einvoice",
+                        args: { invoice_name: frm.doc.name },
+                        freeze: true,
+                        freeze_message: __("Validating E-Invoice..."),
+                        callback(r) {
+                            const res = r.message;
+                            if (!res) return;
+                            const esc = frappe.utils.escape_html;
+                            const warnings = (res.local_warnings || [])
+                                .map((w) => `<li>${esc(w)}</li>`).join("");
+                            frappe.msgprint({
+                                title: __("E-Invoice Validation"),
+                                indicator: res.valid ? "green" : "red",
+                                wide: true,
+                                message:
+                                    `<p><b>${esc(res.message || "")}</b></p>` +
+                                    (warnings ? `<ul>${warnings}</ul>` : "") +
+                                    `<pre style="white-space:pre-wrap;max-height:400px;overflow:auto;font-size:12px;">` +
+                                    `${esc(JSON.stringify(res.response, null, 2))}</pre>`,
+                            });
+                        }
+                    });
+                },
+                __("E-Invoice")
+            );
+        }
     }
 });
 frappe.ui.form.on("Sales Invoice", {

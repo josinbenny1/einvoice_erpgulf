@@ -110,7 +110,7 @@ def generate_and_send_einvoice(doc, method=None):
         if document_id:
             doc.db_set("custom_document_id", document_id)
         frappe.db.commit()
-        if status_code in (200, 201):
+        if status_code in (200, 201, 202):  # 202: accepted, delivery continues in the background
             success_log(
                 title="E-Invoice Submitted Successfully",
                 document_id=document_id,
@@ -136,6 +136,17 @@ def send_einvoice(invoice_name: str):
     if doc.docstatus != 1:
         frappe.throw(_("Submit the invoice first."))
     generate_and_send_einvoice(doc)
+
+@frappe.whitelist(methods=["POST"])
+def validate_einvoice(invoice_name: str):
+    """Validate button. The provider checks the document; nothing is sent.
+    Works on a draft. The user must be able to open the invoice."""
+    doc = load_invoice("Sales Invoice", invoice_name, "read")
+    if doc.docstatus == 2:
+        frappe.throw(_("The invoice is cancelled."))
+    settings = get_active_provider_settings(doc.company)
+    return get_adapter(settings).validate_invoice("Sales Invoice", doc)
+
 
 @frappe.whitelist()
 def bulk_send_invoices(invoices: list | str):

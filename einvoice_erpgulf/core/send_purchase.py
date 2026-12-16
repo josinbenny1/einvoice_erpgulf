@@ -111,7 +111,7 @@ def generate_and_send_einvoice(doc, method=None):
         if document_id:
             doc.db_set("custom_document_id", document_id)
         frappe.db.commit()
-        if status_code in (200, 201):
+        if status_code in (200, 201, 202):  # 202: accepted, delivery continues in the background
             success_log(
                 title="E-Invoice Submitted Successfully",
                 document_id=document_id,

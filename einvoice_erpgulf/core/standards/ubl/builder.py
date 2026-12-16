@@ -606,8 +606,10 @@ def build_ubl(doc, profile, supplier, customer, self_billing=False, note=None):
 		_add(ln, "cbc", qty_tag, profile.qty(abs(float(item.qty or 0))), unitCode=profile.uom_to_unece(item.uom))
 		_add(ln, "cbc", "LineExtensionAmount", m(abs(net)), currencyID=currency)
 		it = _add(ln, "cac", "Item")
-		if item.get("description") and item.description != item.item_name:
-			_add(it, "cbc", "Description", frappe.utils.strip_html(item.description)[:1000])
+		# an editor-only description ("<div><p><br></p></div>") strips to nothing: no empty element
+		description = (frappe.utils.strip_html(item.get("description") or "") or "").strip()
+		if description and description != item.item_name:
+			_add(it, "cbc", "Description", description[:1000])
 		_add(it, "cbc", "Name", item.item_name or item.item_code)
 		if item.get("item_code"):
 			sid = _add(it, "cac", "SellersItemIdentification")

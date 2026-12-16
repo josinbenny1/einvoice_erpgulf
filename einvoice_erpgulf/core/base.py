@@ -156,6 +156,11 @@ class BaseAdapter:
         """Build this ASP's own payload for doc and send it"""
         self._not_supported("Invoice submission")
 
+    def validate_invoice(self, doctype, doc):
+        """Ask the ASP to check doc without sending it. Should return a dict
+        with valid (bool), message, http_status and response."""
+        self._not_supported("Validation without sending")
+
     def parse_submit_response(self, status_code, response_data):
         """Pull the fields the shared submit flow stores on the invoice out
         of submit_invoice()'s response. Returns a dict with document_id,

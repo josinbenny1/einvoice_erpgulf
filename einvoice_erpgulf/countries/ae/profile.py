@@ -89,6 +89,10 @@ class AeProfile(PintProfile):
 	region_required = True  # PINT-AE IBR-144-ae
 	uom_piece_code = "EA"
 
+	# PINT-AE self-billing takes 261 (UNTDID 1001 "self billed credit note");
+	# the shared default 396 is refused by ibr-cl-01.
+	invoice_type_codes = {**PintProfile.invoice_type_codes, "self_billed_credit_note": "261"}
+
 	legal_registration_types = LEGAL_REGISTRATION_TYPES
 	discrepancy_codes = DISCREPANCY_CODES
 

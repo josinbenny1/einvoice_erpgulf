@@ -78,6 +78,8 @@ einvoice_providers = {
         # "Fynamics Techno Solutions FZCO": "einvoice_erpgulf.countries.ae.providers.fynamics.adapter.FynamicsAdapter",
         "A-Cube": "einvoice_erpgulf.countries.ae.providers.acube.adapter.ACubeAdapter",
         "KGRN Chartered Accountants": "einvoice_erpgulf.countries.ae.providers.kgrn.adapter.KgrnAdapter",
+        "Tally Software Solutions FZCO": "einvoice_erpgulf.countries.ae.providers.tally.adapter.TallyAdapter",
+        "AZDAN Business Analytics FZCO": "einvoice_erpgulf.countries.ae.providers.azdan.adapter.AzdanAdapter",
     },
     "OM": {
         # Oman-accredited providers, each in its own Oman folder:
