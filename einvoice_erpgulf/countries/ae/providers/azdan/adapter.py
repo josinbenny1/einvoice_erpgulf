@@ -411,6 +411,15 @@ class AzdanAdapter(BaseAdapter):
 	def get_subscription(self):
 		return self._webhook_help()
 
+	def get_participant_details(self):
+		"""AZDAN has no participant lookup in its API: participants are managed
+		in the Tenant Console. The button shows what the settings row sends as."""
+		return {
+			"message": "AZDAN has no participant lookup API. Participants are managed in the AZDAN Tenant Console.",
+			"participant_id": self.settings.participant_id,
+			"environment": self._environment(),
+		}
+
 	def get_webhook_deliveries(self):
 		return {"message": "AZDAN deliveries are logged by azdan_webhook_listener (E-Invoice Webhook Log)."}
 
@@ -511,12 +520,38 @@ def _event_fields(data):
 	return event, transaction_id
 
 
+def _event_id(data):
+	"""AZDAN's id of this event: the same on every repeat of the delivery."""
+	return (frappe.get_request_header("X-Azdan-Event-Id") or data.get("eventId") or "").strip() or None
+
+
+def _already_handled(event_id):
+	"""A delivery of this event is queued or done. A failed one may run again."""
+	return bool(frappe.db.exists(
+		"E-Invoice Webhook Log", {"event_id": event_id, "processing_status": ["in", ("queued", "processed")]}
+	))
+
+
+def _is_inbound(event_type, data):
+	document = data.get("document") if isinstance(data.get("document"), dict) else {}
+	return event_type in RECEIVED_EVENTS or str(document.get("direction") or "").lower() == "inbound"
+
+
+def _mark(log_name, processing_status, error=None):
+	if log_name:
+		frappe.db.set_value(
+			"E-Invoice Webhook Log", log_name, {"processing_status": processing_status, "error": error},
+			update_modified=False,
+		)
+
+
 @frappe.whitelist(allow_guest=True, methods=["POST"])  # nosemgrep: frappe-semgrep-rules.rules.security.guest-whitelisted-method
 def azdan_webhook_listener():
 	"""AZDAN calls this when a transaction changes. The signature is checked
 	against the Webhook Secret of every enabled AZDAN row; anything else is
 	logged and refused. Work is queued so AZDAN gets its 2xx within 10 s.
-	A repeat of an event is harmless: every step below can run twice."""
+	AZDAN delivers at least once: a repeat of an event id that is queued or
+	done is logged as "duplicate" and not queued again."""
 	raw = frappe.request.get_data() or b""
 	try:
 		data = json.loads(raw) if raw else {}
@@ -527,15 +562,28 @@ def azdan_webhook_listener():
 
 	settings_name = _settings_for_signature(raw, frappe.get_request_header("X-Azdan-Signature"))
 	event, transaction_id = _event_fields(data)
+	event_id = _event_id(data)
 
+	if not settings_name:
+		processing_status = None
+	elif not transaction_id:
+		processing_status = "skipped"  # nothing to act on, e.g. "Send test event"
+	elif event_id and _already_handled(event_id):
+		processing_status = "duplicate"
+	else:
+		processing_status = "queued"
+
+	log_name = None
 	try:
-		frappe.get_doc({
+		log_name = frappe.get_doc({
 			"doctype": "E-Invoice Webhook Log",
 			"webhook_response": raw.decode("utf-8", "replace"),
 			"document_id": transaction_id,
 			"event_type": event,
+			"event_id": event_id,
 			"status": "accepted" if settings_name else "rejected: bad signature",
-		}).insert(ignore_permissions=True)
+			"processing_status": processing_status,
+		}).insert(ignore_permissions=True).name
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit
 	except Exception:
 		frappe.log_error(frappe.get_traceback(), "AZDAN Webhook Log Error")
@@ -544,28 +592,100 @@ def azdan_webhook_listener():
 		frappe.local.response.http_status_code = 401
 		return {"acknowledged": False}
 
-	if transaction_id:
-		frappe.enqueue(
-			"einvoice_erpgulf.countries.ae.providers.azdan.adapter.process_webhook",
-			queue="short",
-			settings_name=settings_name,
-			event=event,
-			transaction_id=transaction_id,
-			data=data,
-		)
+	if processing_status == "queued":
+		_enqueue(settings_name, event, transaction_id, data, log_name)
 	return {"acknowledged": True}
 
 
-def process_webhook(settings_name, event, transaction_id, data):
+def _enqueue(settings_name, event_type, transaction_id, data, log_name, now=False):
+	# Not "event=": that is frappe.enqueue's own argument and never reaches the job.
+	frappe.enqueue(
+		"einvoice_erpgulf.countries.ae.providers.azdan.adapter.process_webhook",
+		queue="short",
+		now=now,
+		settings_name=settings_name,
+		event_type=event_type,
+		transaction_id=transaction_id,
+		data=data,
+		log_name=log_name,
+	)
+
+
+def process_webhook(settings_name, event_type, transaction_id, data, log_name=None):
+	"""Background job. Every step can run twice without harm. The outcome is
+	written on the Webhook Log row (processed / failed and the error)."""
 	try:
-		if event in RECEIVED_EVENTS:
+		if _is_inbound(event_type, data):
 			_import_incoming_document(settings_name, transaction_id, data)
 		else:
-			_refresh_outgoing(event, transaction_id, data)
+			_refresh_outgoing(event_type, transaction_id, data)
+		_mark(log_name, "processed")
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit
 	except Exception:
 		frappe.db.rollback()
-		frappe.log_error(frappe.get_traceback(), f"AZDAN Webhook Processing Error - {event}")
+		error = frappe.get_traceback()
+		frappe.log_error(error, f"AZDAN Webhook Processing Error - {event_type}")
+		_mark(log_name, "failed", error[-2000:])
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit
+
+
+@frappe.whitelist(methods=["POST"])
+def reprocess_webhook_logs(provider_settings: str | None = None, since: str | None = None, inbound_only: int = 0, now: int = 0):
+	"""Queue process_webhook again for AZDAN Webhook Log rows that were accepted
+	but never processed (processing_status empty, queued or failed). One run per
+	event id, and one per event and transaction for rows without an event id.
+	bench --site <site> execute einvoice_erpgulf.countries.ae.providers.azdan.adapter.reprocess_webhook_logs
+	  --kwargs "{'inbound_only': 1, 'now': 1}"
+	Returns the counts and the log names that were queued."""
+	frappe.only_for("System Manager")
+	if not provider_settings:
+		rows = frappe.get_all("E-Invoice Provider Settings", filters={"provider": PROVIDER, "enabled": 1}, pluck="name")
+		if len(rows) != 1:
+			frappe.throw(_("Pass provider_settings: {0} enabled AZDAN rows found.").format(len(rows)))
+		provider_settings = rows[0]
+
+	# AZDAN's rows are told apart by their payload ("eventType"), not by the id:
+	# an inbound transaction id is a bare UUID, an outbound one starts with txn_.
+	filters = {"status": "accepted", "webhook_response": ["like", "%eventType%"]}
+	if since:
+		filters["creation"] = [">=", since]
+	logs = frappe.get_all(
+		"E-Invoice Webhook Log", filters=filters, order_by="creation asc",
+		fields=["name", "event_type", "event_id", "document_id", "processing_status", "webhook_response"],
+	)
+	done = {
+		(row.event_id or (row.event_type, row.document_id)) for row in logs if row.processing_status == "processed"
+	}
+	queued, skipped = [], 0
+	for row in logs:
+		if row.processing_status in ("processed", "duplicate", "skipped"):
+			continue
+		try:
+			data = json.loads(row.webhook_response or "{}")
+		except Exception:
+			data = None
+		if not isinstance(data, dict) or not data.get("eventType"):
+			skipped += 1
+			continue
+		event_type, transaction_id = _event_fields(data)
+		event_id = row.event_id or data.get("eventId")
+		key = event_id or (event_type, transaction_id)
+		if key in done:  # a repeat of an event that has run, or is about to
+			_mark(row.name, "duplicate")
+			skipped += 1
+			continue
+		if not transaction_id or (int(inbound_only) and not _is_inbound(event_type, data)):
+			skipped += 1
+			continue
+		done.add(key)
+		frappe.db.set_value(
+			"E-Invoice Webhook Log", row.name, {"event_id": event_id, "processing_status": "queued", "error": None},
+			update_modified=False,
+		)
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit
+		_enqueue(provider_settings, event_type, transaction_id, data, row.name, now=bool(int(now)))
+		queued.append(row.name)
+	return {"queued": len(queued), "skipped": skipped, "logs": queued}
 
 
 def _refresh_outgoing(event, transaction_id, data):
@@ -591,6 +711,8 @@ def _refresh_outgoing(event, transaction_id, data):
 
 
 def _import_incoming_document(settings_name, transaction_id, data):
+	"""One E-Invoice Incoming Invoice per inbound transaction: checked here, and
+	its title (the transaction id) is unique in the database as well."""
 	if frappe.db.exists("E-Invoice Incoming Invoice", {"document_id": transaction_id}):
 		return
 
@@ -599,12 +721,15 @@ def _import_incoming_document(settings_name, transaction_id, data):
 	document = data.get("document") if isinstance(data.get("document"), dict) else {}
 
 	payload = {"azdan_transaction_id": transaction_id, "document_type": document.get("kind"), "ubl_xml": xml}
-	incoming = frappe.get_doc({
-		"doctype": "E-Invoice Incoming Invoice",
-		"document_id": transaction_id,
-		"status": "Not Submitted",
-		"submit_response": json.dumps(data),
-	}).insert(ignore_permissions=True)
+	try:
+		incoming = frappe.get_doc({
+			"doctype": "E-Invoice Incoming Invoice",
+			"document_id": transaction_id,
+			"status": "Not Submitted",
+			"submit_response": json.dumps(data),
+		}).insert(ignore_permissions=True)
+	except frappe.DuplicateEntryError:
+		return  # another delivery of the same document got there first
 
 	file_doc = save_file(
 		fname=f"azdan-incoming-{transaction_id}.json",

@@ -359,13 +359,14 @@ def acube_webhook_listener():
         frappe.enqueue(
             "einvoice_erpgulf.countries.be.providers.acube.adapter.process_webhook",
             queue="short",
-            event=event,
+            event_type=event,  # "event" is frappe.enqueue's own argument and never reaches the job
             data=data,
         )
     return {"acknowledged": True}
 
 
-def process_webhook(event, data):
+def process_webhook(event_type, data):
+    event = event_type
     try:
         if event == "outgoing-document":
             _apply_outgoing_status(data)

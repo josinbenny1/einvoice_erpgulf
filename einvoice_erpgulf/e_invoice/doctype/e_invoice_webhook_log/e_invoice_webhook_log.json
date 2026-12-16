@@ -8,12 +8,15 @@
   "document_id",
   "participant_id",
   "event_type",
+  "event_id",
   "invoice_number",
   "column_break_yzyo",
   "status",
+  "processing_status",
   "exchange_status",
   "reporting_status",
   "section_break_isjd",
+  "error",
   "webhook_response"
  ],
  "fields": [
@@ -82,12 +85,36 @@
    "label": "Invoice Number",
    "no_copy": 1,
    "read_only": 1
+  },
+  {
+   "fieldname": "event_id",
+   "fieldtype": "Data",
+   "label": "Event ID",
+   "no_copy": 1,
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "processing_status",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Processing Status",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "error",
+   "fieldtype": "Small Text",
+   "label": "Error",
+   "no_copy": 1,
+   "read_only": 1
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-04-09 16:48:30.526613",
+ "modified": "2026-12-16 16:00:00.000000",
  "modified_by": "Administrator",
  "module": "E-Invoice",
  "name": "E-Invoice Webhook Log",
