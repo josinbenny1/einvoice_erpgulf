@@ -629,7 +629,14 @@ def _enqueue(settings_name, event_type, transaction_id, data, log_name, now=Fals
 
 def process_webhook(settings_name, event_type, transaction_id, data, log_name=None):
 	"""Background job. Every step can run twice without harm. The outcome is
-	written on the Webhook Log row (processed / failed and the error)."""
+	written on the Webhook Log row (processed / failed and the error).
+
+	The job is queued by a guest request, so it would run as Guest, and Frappe
+	refuses Guest a private file whose content is already stored (the same
+	document attached twice). The message was verified by its signature before
+	it was queued, so the work is done as Administrator."""
+	user = frappe.session.user
+	frappe.set_user("Administrator")
 	try:
 		if _is_inbound(event_type, data):
 			_import_incoming_document(settings_name, transaction_id, data)
@@ -643,6 +650,8 @@ def process_webhook(settings_name, event_type, transaction_id, data, log_name=No
 		frappe.log_error(error, f"AZDAN Webhook Processing Error - {event_type}")
 		_mark(log_name, "failed", error[-2000:])
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit
+	finally:
+		frappe.set_user(user)  # a reprocess runs inside a user's own request
 
 
 @frappe.whitelist(methods=["POST"])

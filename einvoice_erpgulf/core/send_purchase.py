@@ -8,6 +8,7 @@ from einvoice_erpgulf.core.registry import get_adapter
 from einvoice_erpgulf.core.attach import attach_document_xml as get_document_xml
 from einvoice_erpgulf.core.attach import attach_document_pdf as get_document_pdf
 from einvoice_erpgulf.core.validation import success_log
+from einvoice_erpgulf.core.submit_sales import sends_manually
 from einvoice_erpgulf.core.permissions import load_invoice
 
 def not_sendable_reason(doc):
@@ -74,6 +75,8 @@ def generate_and_send_einvoice(doc, method=None):
         return
     if not frappe.db.get_value("Company", doc.company, "custom_einvoice_enabled"):
         return  # e-invoicing is switched off for this company
+    if method == "on_submit" and sends_manually(doc.company):
+        return  # this company sends with the Send Invoice button, not on submit
     if not_sendable_reason(doc):
         return  # an ordinary or a received purchase invoice: nothing to send
 
@@ -190,6 +193,8 @@ def bulk_send_invoices(invoices: list | str):
             # Draft -> submit; the on_submit hook sends it
             if doc.docstatus == 0 and company_doc.custom_einvoice_enabled == 1:
                 doc.submit()
+                if sends_manually(doc.company):  # the submit hook stood down: bulk send is a manual send
+                    generate_and_send_einvoice(doc)
                 success.append(invoice)
 
             # Already submitted -> send it now

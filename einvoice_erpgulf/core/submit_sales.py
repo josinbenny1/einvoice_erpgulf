@@ -10,6 +10,14 @@ from einvoice_erpgulf.core.attach import attach_document_pdf as get_document_pdf
 from einvoice_erpgulf.core.validation import success_log
 from einvoice_erpgulf.core.permissions import load_invoice
 
+def sends_manually(company):
+    """Company setting "Send E-Invoices Manually": submitting an invoice does
+    not send it; the Send Invoice button (or bulk send) does."""
+    if not frappe.get_meta("Company").has_field("custom_einvoice_manual_send"):
+        return False
+    return bool(frappe.db.get_value("Company", company, "custom_einvoice_manual_send"))
+
+
 def send_invoice_to_provider(doc, method=None):
     """ On Sales Invoice Submit and after JSON generation """
 
@@ -55,6 +63,8 @@ def generate_and_send_einvoice(doc, method=None):
         return
     if not frappe.db.get_value("Company", doc.company, "custom_einvoice_enabled"):
         return  # e-invoicing is switched off for this company
+    if method == "on_submit" and sends_manually(doc.company):
+        return  # this company sends with the Send Invoice button, not on submit
 
     try:
         settings = get_active_provider_settings(doc.company)
@@ -172,6 +182,8 @@ def bulk_send_invoices(invoices: list | str):
 
             if doc.docstatus == 0 and company_doc.custom_einvoice_enabled == 1:
                 doc.submit()
+                if sends_manually(doc.company):  # the submit hook stood down: bulk send is a manual send
+                    generate_and_send_einvoice(doc)
                 success.append(invoice)
 
             elif doc.docstatus == 1 and company_doc.custom_einvoice_enabled == 1:
